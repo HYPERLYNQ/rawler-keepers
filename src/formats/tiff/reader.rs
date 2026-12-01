@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: EndianReader::check_available refuses unsuppliable tag counts; a looping IFD chain ends.
+// MODIFIED by the Keepers project on 2026-12-01 (notice under LGPL-2.1 section 2(b)).
+// Change: a refused tag count leaves the reader at the end of the data, as the refused read would.
 
 use super::{Entry, IFD, Result, TiffError, apply_corr, entry::RawEntry, file::TiffFile};
 use crate::{
@@ -167,7 +171,9 @@ pub trait TiffReader {
 
     next_ifd = apply_corr(next_ifd, self.file().corr);
     let mut chain = Vec::new();
-    while next_ifd != 0 {
+    // Keepers: an honest chain never comes back to an IFD; one that does ends there.
+    let mut seen = std::collections::HashSet::new();
+    while next_ifd != 0 && seen.insert(next_ifd) {
       // TODO: check if offset is in range
       let mut multi_sub_tags = self.wellknown_sub_ifd_tags();
       multi_sub_tags.extend_from_slice(sub_tags);
@@ -298,6 +304,18 @@ impl<'a, R: Read + Seek + 'a> EndianReader<'a, R> {
     Ok(())
 
     // TODO: try_from?
+  }
+
+  /// Keepers: an error when fewer than `len` bytes remain from the current
+  /// position (see `crate::formats::check_available`). On refusal the reader
+  /// is left at the end of the data, where the refused read would have left
+  /// it, so the IFD reader goes on exactly as it did before this check.
+  pub fn check_available(&mut self, len: u64) -> Result<()> {
+    if let Err(err) = crate::formats::check_available(self.inner, len) {
+      self.inner.seek(SeekFrom::End(0))?;
+      return Err(err.into());
+    }
+    Ok(())
   }
 }
 

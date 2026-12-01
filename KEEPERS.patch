@@ -1,0 +1,1054 @@
+diff --git a/vendor/rawler/src/bits.rs b/vendor/rawler/src/bits.rs
+index bf2a1de..82e4436 100644
+--- a/vendor/rawler/src/bits.rs
++++ b/vendor/rawler/src/bits.rs
+@@ -1,5 +1,9 @@
+ // SPDX-License-Identifier: LGPL-2.1
+ // Copyright 2025 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: LookupTable::new_with_bits builds at most 2^16 entries, enough for every u16 index.
++// MODIFIED by the Keepers project on 2026-12-01 (notice under LGPL-2.1 section 2(b)).
++// Change: LookupTable::dither takes the last entry past the table and caps its result (as upstream main).
+ //
+ // Floating-Point trait was ported from rawspeed:
+ // https://github.com/darktable-org/rawspeed/blob/6815b8ca1469234768edc9ddce8b7efb419381bf/src/librawspeed/common/FloatingPoint.h
+@@ -227,6 +231,9 @@ impl LookupTable {
+   }
+ 
+   pub fn new_with_bits(table: &[u16], bits: u32) -> LookupTable {
++    // Keepers: the table holds 2^bits entries and `bits` can come from the
++    // file (a DNG's BitsPerSample); a table indexed by `u16` has no use for more than 2^16.
++    let bits = bits.min(16);
+     assert!(!table.is_empty());
+     if table.len() >= 1 << bits {
+       Self::new(table)
+@@ -243,14 +250,18 @@ impl LookupTable {
+   //    val
+   //  }
+ 
++  /// Keepers (as upstream's main branch): values beyond the table use its
++  /// last entry, as the DNG specification says, and an empty table gives 0.
++  /// The dithered result is capped at `u16::MAX`; 0.8.0 let it wrap, so a
++  /// bright sample at the top of the table came out near black.
+   #[inline(always)]
+   pub fn dither(&self, value: u16, rand: &mut u32) -> u16 {
+-    let (_, sbase, sdelta) = self.table[value as usize];
++    let (_, sbase, sdelta) = self.table.get(value as usize).or(self.table.last()).copied().unwrap_or_default();
+     let base = sbase as u32;
+     let delta = sdelta as u32;
+     let pixel = base + ((delta * (*rand & 2047) + 1024) >> 12);
+     *rand = 15700 * (*rand & 65535) + (*rand >> 16);
+-    pixel as u16
++    pixel.min(u32::from(u16::MAX)) as u16
+   }
+ }
+ 
+diff --git a/vendor/rawler/src/decoders/arw.rs b/vendor/rawler/src/decoders/arw.rs
+index 9552f00..744904e 100644
+--- a/vendor/rawler/src/decoders/arw.rs
++++ b/vendor/rawler/src/decoders/arw.rs
+@@ -1,3 +1,6 @@
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: SamplesPerPixel is refused outside 1 to 4 where the ARW decoder reads it.
++
+ use std::cmp;
+ use std::io::Cursor;
+ 
+@@ -50,6 +53,7 @@ use super::FormatHint;
+ use super::RawDecodeParams;
+ use super::RawMetadata;
+ use super::ok_cfa_image;
++use super::checked_cpp; // Keepers
+ 
+ const SONY_E_MOUNT: &str = "e-mount";
+ const SONY_A_MOUNT: &str = "a-mount";
+@@ -141,7 +145,7 @@ impl<'a> Decoder for ArwDecoder<'a> {
+         }
+       }
+       7 => {
+-        cpp = fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0);
++        cpp = checked_cpp(fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
+         // Starting with A-1, image is compressed in tiles with LJPEG92.
+         // Data is RGGB for bayer readout and YCbCr for reduced resolution files.
+         ArwDecoder::decode_ljpeg(&self.camera, file, raw, dummy)?
+@@ -494,7 +498,7 @@ impl<'a> ArwDecoder<'a> {
+     let height = fetch_tiff_tag!(raw, TiffCommonTag::ImageLength).force_usize(0);
+     let twidth = fetch_tiff_tag!(raw, TiffCommonTag::TileWidth).force_usize(0);
+     let tlength = fetch_tiff_tag!(raw, TiffCommonTag::TileLength).force_usize(0);
+-    let cpp = fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0);
++    let cpp = checked_cpp(fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
+     let coltiles = (width - 1) / twidth + 1;
+     let rowtiles = (height - 1) / tlength + 1;
+ 
+diff --git a/vendor/rawler/src/decoders/dng.rs b/vendor/rawler/src/decoders/dng.rs
+index 0003314..d5e3b0a 100644
+--- a/vendor/rawler/src/decoders/dng.rs
++++ b/vendor/rawler/src/decoders/dng.rs
+@@ -1,3 +1,6 @@
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: SamplesPerPixel is refused outside 1 to 4 where the DNG decoder reads it.
++
+ use crate::RawImage;
+ use crate::cfa::*;
+ use crate::decoders::*;
+@@ -36,7 +39,7 @@ impl<'a> Decoder for DngDecoder<'a> {
+     let raw = self.get_raw_ifd()?;
+     let width = fetch_tiff_tag!(raw, TiffCommonTag::ImageWidth).force_usize(0);
+     let height = fetch_tiff_tag!(raw, TiffCommonTag::ImageLength).force_usize(0);
+-    let cpp = fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0);
++    let cpp = checked_cpp(fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
+     let bits = fetch_tiff_tag!(raw, TiffCommonTag::BitsPerSample).force_u32(0);
+     let orientation = Orientation::from_tiff(self.tiff.root_ifd());
+ 
+@@ -307,7 +310,7 @@ impl<'a> DngDecoder<'a> {
+   }
+ 
+   fn get_blacklevels(&self, raw: &IFD) -> Result<Option<BlackLevel>> {
+-    let cpp = raw.get_entry(TiffCommonTag::SamplesPerPixel).map(|entry| entry.force_usize(0)).unwrap_or(1);
++    let cpp = checked_cpp(raw.get_entry(TiffCommonTag::SamplesPerPixel).map(|entry| entry.force_usize(0)).unwrap_or(1))?; // Keepers: bounded
+     if let Some(entry) = raw.get_entry(TiffCommonTag::BlackLevels) {
+       let levels = match &entry.value {
+         Value::Short(black) => black.iter().copied().map(Rational::from).collect(),
+@@ -334,7 +337,7 @@ impl<'a> DngDecoder<'a> {
+   }
+ 
+   fn get_whitelevels(&self, raw: &IFD) -> Result<Option<WhiteLevel>> {
+-    let cpp = fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0);
++    let cpp = checked_cpp(fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
+     if let Some(levels) = raw.get_entry(TiffCommonTag::WhiteLevel) {
+       let mut whitelevels = WhiteLevel((0..levels.count()).map(|i| levels.force_u32(i as usize)).collect());
+       // Fixes a bug where only a single whitelevel value is given.
+diff --git a/vendor/rawler/src/decoders/iiq.rs b/vendor/rawler/src/decoders/iiq.rs
+index adeef1e..f37ebd7 100644
+--- a/vendor/rawler/src/decoders/iiq.rs
++++ b/vendor/rawler/src/decoders/iiq.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: LGPL-2.1
+ // Copyright 2022 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: makernote entry counts and value lengths are refused when the data cannot supply them.
+ //
+ // This code & comments are partially a rewrite of librawspeed and dcraw.
+ //   Copyright 1997-2016 by Dave Coffin, dcoffin a cybercom o net
+@@ -185,6 +187,8 @@ fn new_makernote(file: &RawSource, moffset: u64) -> std::io::Result<HashMap<u32,
+   let entry_count = stream.read_u32::<LittleEndian>()? as usize; // Skip 8 bytes in IFD
+ 
+   let _ = stream.read_u32::<LittleEndian>()?; // Skip it
++  // Keepers: the entries (16 bytes each) must be in the data before a buffer is sized for them.
++  crate::formats::check_available(stream, entry_count as u64 * 16)?;
+   let mut buf = vec![0; entry_count * 16];
+   stream.read_exact(&mut buf)?;
+ 
+@@ -204,8 +208,10 @@ fn new_makernote(file: &RawSource, moffset: u64) -> std::io::Result<HashMap<u32,
+       }
+       // Others should be just ASCII strings
+       1 => {
+-        let mut v = vec![0; byte_count];
++        // Keepers: seek first, so the string is checked against the data before a buffer is sized for it.
+         stream.seek(SeekFrom::Start(moffset + data as u64))?; // skip header
++        crate::formats::check_available(stream, byte_count as u64)?;
++        let mut v = vec![0; byte_count];
+         stream.read_exact(&mut v)?;
+         let value = tiff::Value::Ascii(tiff::TiffAscii::new_from_raw(&v));
+         entries.insert(tag, (byte_count, value));
+@@ -693,12 +699,14 @@ impl<'a> IiqDecoder<'a> {
+         let stream = &mut file.reader();
+         let (len, offset) = (black_col.0, black_col.1.force_u64(0));
+         stream.seek(SeekFrom::Start(offset + 8))?;
++        crate::formats::check_available(stream, len as u64)?; // Keepers: in the data before a buffer is sized for it
+         let mut cols = vec![0; len / 2]; // u16 size
+         for entry in cols.iter_mut() {
+           *entry = stream.read_i16::<LittleEndian>()?;
+         }
+         let (len, offset) = (black_row.0, black_row.1.force_u64(0));
+         stream.seek(SeekFrom::Start(offset + 8))?;
++        crate::formats::check_available(stream, len as u64)?; // Keepers: in the data before a buffer is sized for it
+         let mut rows = vec![0; len / 2]; // u16 size
+         for entry in rows.iter_mut() {
+           *entry = stream.read_i16::<LittleEndian>()?;
+diff --git a/vendor/rawler/src/decoders/mod.rs b/vendor/rawler/src/decoders/mod.rs
+index 3785444..6db2d1b 100644
+--- a/vendor/rawler/src/decoders/mod.rs
++++ b/vendor/rawler/src/decoders/mod.rs
+@@ -1,3 +1,8 @@
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: SamplesPerPixel is refused outside 1 to 4, and width x samples is overflow-checked.
++// MODIFIED by the Keepers project on 2026-12-01 (notice under LGPL-2.1 section 2(b)).
++// Change: decode_strips reads fixed-size strips with their data's size (upstream dnglab commit ad83f89).
++
+ use chrono::FixedOffset;
+ use chrono::NaiveDateTime;
+ use chrono::TimeZone;
+@@ -507,6 +512,25 @@ pub(crate) fn ok_cfa_image_with_black_white(camera: Camera, cpp: usize, wb_coeff
+ }
+    */
+ 
++/// Keepers: the most samples per pixel a decoder accepts from a file. The
++/// develop step handles 1, 3 and 4 (`RawDevelop::develop_intermediate`,
++/// `_ => todo!()` otherwise) and white balance is `[f32; 4]`, so nothing
++/// downstream can use more.
++pub(crate) const MAX_SAMPLES_PER_PIXEL: usize = 4;
++
++/// Keepers: SamplesPerPixel as a file states it, refused outside 1 to
++/// [`MAX_SAMPLES_PER_PIXEL`] before anything is sized from it.
++pub(crate) fn checked_cpp(cpp: usize) -> Result<usize> {
++  if (1..=MAX_SAMPLES_PER_PIXEL).contains(&cpp) {
++    Ok(cpp)
++  } else {
++    Err(RawlerError::DecoderFailed(format!(
++      "rawler: {} samples per pixel is outside 1 to {}",
++      cpp, MAX_SAMPLES_PER_PIXEL
++    )))
++  }
++}
++
+ pub(crate) fn dynamic_image_from_jpeg_interchange_format(ifd: &IFD, rawsource: &RawSource) -> Result<DynamicImage> {
+   let offset = fetch_tiff_tag!(ifd, ExifTag::JPEGInterchangeFormat).force_usize(0) as u64;
+   let size = fetch_tiff_tag!(ifd, ExifTag::JPEGInterchangeFormatLength).force_usize(0) as u64;
+@@ -517,7 +541,7 @@ pub(crate) fn dynamic_image_from_jpeg_interchange_format(ifd: &IFD, rawsource: &
+ pub(crate) fn dynamic_image_from_ifd(ifd: &IFD, rawsource: &RawSource) -> Result<DynamicImage> {
+   let tiff_width = fetch_tiff_tag!(ifd, TiffCommonTag::ImageWidth).force_usize(0);
+   let tiff_height = fetch_tiff_tag!(ifd, TiffCommonTag::ImageLength).force_usize(0);
+-  let cpp = fetch_tiff_tag!(ifd, TiffCommonTag::SamplesPerPixel).force_usize(0);
++  let cpp = checked_cpp(fetch_tiff_tag!(ifd, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
+   let bits = fetch_tiff_tag!(ifd, TiffCommonTag::BitsPerSample).force_u32(0);
+   let image = plain_image_from_ifd(ifd, rawsource)?;
+   match image {
+@@ -608,7 +632,7 @@ pub fn plain_image_from_ifd(ifd: &IFD, rawsource: &RawSource) -> Result<RawImage
+   let endian = ifd.endian;
+   let tiff_width = fetch_tiff_tag!(ifd, TiffCommonTag::ImageWidth).force_usize(0);
+   let tiff_height = fetch_tiff_tag!(ifd, TiffCommonTag::ImageLength).force_usize(0);
+-  let cpp = fetch_tiff_tag!(ifd, TiffCommonTag::SamplesPerPixel).force_usize(0);
++  let cpp = checked_cpp(fetch_tiff_tag!(ifd, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
+   let bits = fetch_tiff_tag!(ifd, TiffCommonTag::BitsPerSample).force_u32(0);
+   let sample_format = SampleFormat::extract(ifd)?.unwrap_or(SampleFormat::Uint);
+   let compression = CompressionMethod::extract(ifd)?.unwrap_or(CompressionMethod::None);
+@@ -660,7 +684,9 @@ pub fn plain_image_from_ifd(ifd: &IFD, rawsource: &RawSource) -> Result<RawImage
+ 
+       // We need to crop first, before we do stuff like deinterleaving.
+       // Padded pixels on output by LJPEG compression will corrupt deinterleave.
+-      pixbuf = pixbuf.into_crop(Rect::new(Point::zero(), Dim2::new(tiff_width * cpp, tiff_height)));
++      // Keepers: overflow-checked.
++      let crop_width = tiff_width.checked_mul(cpp).ok_or("rawler: image width times samples per pixel overflows")?;
++      pixbuf = pixbuf.into_crop(Rect::new(Point::zero(), Dim2::new(crop_width, tiff_height)));
+ 
+       if let Some(lintable) = ifd.get_entry(TiffCommonTag::Linearization) {
+         apply_linearization(&mut pixbuf, &lintable.value, bits);
+@@ -700,7 +726,9 @@ pub fn plain_image_from_ifd(ifd: &IFD, rawsource: &RawSource) -> Result<RawImage
+ 
+       // We need to crop first, before we do stuff like deinterleaving.
+       // Padded pixels on output by LJPEG compression will corrupt deinterleave.
+-      pixbuf = pixbuf.into_crop(Rect::new(Point::zero(), Dim2::new(tiff_width * cpp, tiff_height)));
++      // Keepers: overflow-checked.
++      let crop_width = tiff_width.checked_mul(cpp).ok_or("rawler: image width times samples per pixel overflows")?;
++      pixbuf = pixbuf.into_crop(Rect::new(Point::zero(), Dim2::new(crop_width, tiff_height)));
+ 
+       // TODO: other corrections (see u16 code above)?
+ 
+@@ -714,7 +742,9 @@ pub fn plain_image_from_ifd(ifd: &IFD, rawsource: &RawSource) -> Result<RawImage
+ ///
+ /// Reads strip offsets and byte counts from `raw` (TIFF tags `StripOffsets`,
+ /// `StripByteCounts`, `RowsPerStrip`, `ImageWidth`, `ImageLength`, and
+-/// `SamplesPerPixel`) and decompresses every strip with `dc`.
++/// `SamplesPerPixel`) and decompresses every strip with `dc`. Strips of data
++/// with a fixed size (see [`Decompressor::data_size`]) are read with that size
++/// if their StripByteCounts value is smaller and the file has the bytes.
+ ///
+ /// # Arguments
+ /// * `file` - Source file handle used to read strip data.
+@@ -730,12 +760,17 @@ pub(super) fn decode_strips<T>(file: &RawSource, raw: &IFD, dc: impl for<'a> Dec
+ where
+   T: SubPixel,
+ {
+-  let (strips, cont) = raw.strip_data(file)?;
+   let width = fetch_tiff_tag!(raw, TiffCommonTag::ImageWidth).force_usize(0);
+   let height = fetch_tiff_tag!(raw, TiffCommonTag::ImageLength).force_usize(0);
+-  let cpp = fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0);
++  let cpp = checked_cpp(fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
+   let rows_per_strip = raw.get_entry(TiffCommonTag::RowsPerStrip).map(|tag| tag.force_usize(0)).unwrap_or(height);
+   let line_width = width * cpp;
++  // Keepers: backported from upstream dnglab commit ad83f89.
++  // The last strip has the remaining rows
++  let (strips, cont) = raw.strip_data_with_size(file, |strip| {
++    let rows = rows_per_strip.min(height.saturating_sub(strip.saturating_mul(rows_per_strip)));
++    dc.data_size(rows, line_width).map(|bytes| bytes as u64)
++  })?;
+   // If we have a continous buffer, we can optimize decompression of multiple strips.
+   if let Some(src) = cont
+     && dc.can_skip_rows()
+@@ -781,7 +816,7 @@ where
+ 
+   let width = fetch_tiff_tag!(raw, TiffCommonTag::ImageWidth).force_usize(0);
+   let height = fetch_tiff_tag!(raw, TiffCommonTag::ImageLength).force_usize(0);
+-  let cpp = fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0);
++  let cpp = checked_cpp(fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
+   let twidth = fetch_tiff_tag!(raw, TiffCommonTag::TileWidth).force_usize(0); // * cpp;
+   let tlength = fetch_tiff_tag!(raw, TiffCommonTag::TileLength).force_usize(0);
+ 
+@@ -793,7 +828,9 @@ where
+     return Err(format_args!("DNG: trying to decode {} tiles from {} offsets", coltiles * rowtiles, tiles_src.len()).into());
+   }
+ 
+-  let mut pixbuf = alloc_image_plain_typed!(T, decode_width * cpp, decode_height, dummy);
++  // Keepers: overflow-checked.
++  let buffer_width = decode_width.checked_mul(cpp).ok_or("rawler: tiled width times samples per pixel overflows")?;
++  let mut pixbuf = alloc_image_plain_typed!(T, buffer_width, decode_height, dummy);
+ 
+   let tiles = pixbuf
+     .data
+diff --git a/vendor/rawler/src/decompressors/crx/decoder.rs b/vendor/rawler/src/decompressors/crx/decoder.rs
+index b67d98d..6f3b23e 100644
+--- a/vendor/rawler/src/decompressors/crx/decoder.rs
++++ b/vendor/rawler/src/decompressors/crx/decoder.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: LGPL-2.1
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: a CR3 frame is held to pixarray::MAX_IMAGE_ELEMENTS before decoding.
+ 
+ // Original Crx decoder crx.cpp was written by Alexey Danilchenko for libraw.
+ // Rewritten in Rust by Daniel Vogelbacher, based on logic found in
+@@ -164,6 +166,8 @@ impl CodecParams {
+   /// Decoding processes all planes in all tiles and assembles the
+   /// decoded planes into proper tile output position and CFA pattern.
+   pub fn decode(mut self, mdat: &[u8]) -> Result<Vec<u16>> {
++    // Keepers: the frame is held to the limit before any buffer is sized from it.
++    crate::pixarray::image_elements(self.image_width, self.image_height);
+     let instant = Instant::now();
+     debug!("Tile configuration: rows: {}, columns: {}", self.tile_rows, self.tile_cols);
+     // Build nested Tiles/Planes/Bands
+diff --git a/vendor/rawler/src/decompressors/crx/iquant.rs b/vendor/rawler/src/decompressors/crx/iquant.rs
+index 8087051..51f7d81 100644
+--- a/vendor/rawler/src/decompressors/crx/iquant.rs
++++ b/vendor/rawler/src/decompressors/crx/iquant.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: LGPL-2.1
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: quantisation tables sized from tile dimensions are held to pixarray::MAX_IMAGE_ELEMENTS.
+ 
+ // Original Crx decoder crx.cpp was written by Alexey Danilchenko for libraw.
+ // Rewritten in Rust by Daniel Vogelbacher, based on logic found in
+@@ -32,7 +34,7 @@ pub struct QStep {
+ impl QStep {
+   pub fn new(width: usize, height: usize) -> Self {
+     Self {
+-      q_step_tbl: Vec::with_capacity(width * height),
++      q_step_tbl: Vec::with_capacity(crate::pixarray::image_elements(width, height)),
+       width,
+       height,
+     }
+@@ -242,7 +244,7 @@ impl Tile {
+ 
+         let qp_width = (self.plane_width >> 3) + if self.plane_width & 7 != 0 { 1 } else { 0 };
+         let qp_height = (self.plane_height >> 1) + (self.plane_height & 1);
+-        let total_qp = qp_width * qp_height;
++        let total_qp = crate::pixarray::image_elements(qp_width, qp_height);
+ 
+         //eprintln!("tile: {} {}", self.width, self.height);
+         //eprintln!("qp_width: {}, qp_height: {}, total_qp: {}", qp_width, qp_height, total_qp);
+diff --git a/vendor/rawler/src/decompressors/mod.rs b/vendor/rawler/src/decompressors/mod.rs
+index 0a7ac20..ec47d19 100644
+--- a/vendor/rawler/src/decompressors/mod.rs
++++ b/vendor/rawler/src/decompressors/mod.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: LGPL-2.1
+ // Copyright 2025 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-12-01 (notice under LGPL-2.1 section 2(b)).
++// Change: Decompressor::data_size, backported from upstream dnglab commit ad83f89.
+ 
+ //! Decompressors for image codecs.
+ //!
+@@ -121,6 +123,13 @@ where
+   /// bitstream, is unable to skip the previous rows as the compressed row length
+   /// vary because of entropy coding.
+   fn can_skip_rows(&self) -> bool;
++
++  /// Bytes of `rows` lines of `line_width` samples if the data has a fixed
++  /// size, like packed uncompressed data. `None` for data whose size depends
++  /// on its content, like compressed data, or a size that overflows.
++  fn data_size(&self, _rows: usize, _line_width: usize) -> Option<usize> {
++    None
++  }
+ }
+ 
+ /// Decompresses a full image by calling a closure once per row in parallel.
+diff --git a/vendor/rawler/src/decompressors/packed.rs b/vendor/rawler/src/decompressors/packed.rs
+index 53fcd7e..e676534 100644
+--- a/vendor/rawler/src/decompressors/packed.rs
++++ b/vendor/rawler/src/decompressors/packed.rs
+@@ -1,3 +1,6 @@
++// MODIFIED by the Keepers project on 2026-12-01 (notice under LGPL-2.1 section 2(b)).
++// Change: PackedDecompressor::data_size for u16, backported from upstream dnglab commit ad83f89.
++
+ //! Unpacking of packed bits.
+ //!
+ //! Raw image data stored with `CompressionMethod::None` packs samples
+@@ -74,6 +77,14 @@ impl<'a> Decompressor<'a, u16> for PackedDecompressor {
+   fn can_skip_rows(&self) -> bool {
+     true
+   }
++
++  /// The lines are packed without padding, like the unpackers read them
++  fn data_size(&self, rows: usize, line_width: usize) -> Option<usize> {
++    rows
++      .checked_mul(line_width)?
++      .checked_mul(self.bps as usize)
++      .map(|bits| bits.div_ceil(u8::BITS as usize))
++  }
+ }
+ 
+ #[multiversion(targets("x86_64+avx+avx2+fma", "x86+sse", "aarch64+neon"))]
+diff --git a/vendor/rawler/src/formats/bmff/co64.rs b/vendor/rawler/src/formats/bmff/co64.rs
+index 60a33c4..3eb2809 100644
+--- a/vendor/rawler/src/formats/bmff/co64.rs
++++ b/vendor/rawler/src/formats/bmff/co64.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2020 Alfred Gutierrez
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: a table count is refused when the data cannot supply the table.
+ 
+ use byteorder::{BigEndian, ReadBytesExt};
+ use serde::{Deserialize, Serialize};
+@@ -25,6 +27,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for Co64Box {
+     let (version, flags) = read_box_header_ext(reader)?;
+ 
+     let entry_count = reader.read_u32::<BigEndian>()?;
++    // Keepers: the table (8 bytes an entry) must be in the data before a buffer is sized for it.
++    super::check_available(reader, u64::from(entry_count) * 8)?;
+     let mut entries = Vec::with_capacity(entry_count as usize);
+     for _i in 0..entry_count {
+       let chunk_offset = reader.read_u64::<BigEndian>()?;
+diff --git a/vendor/rawler/src/formats/bmff/ext_cr3/cmt1.rs b/vendor/rawler/src/formats/bmff/ext_cr3/cmt1.rs
+index 4aa7c55..c718450 100644
+--- a/vendor/rawler/src/formats/bmff/ext_cr3/cmt1.rs
++++ b/vendor/rawler/src/formats/bmff/ext_cr3/cmt1.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: the box payload length is refused when the data cannot supply it.
+ 
+ use crate::{formats::bmff::BmffError, formats::tiff::GenericTiffReader};
+ 
+@@ -21,7 +23,8 @@ impl Cmt1Box {
+ impl<R: Read + Seek> ReadBox<&mut R> for Cmt1Box {
+   fn read_box(reader: &mut R, header: BoxHeader) -> Result<Self> {
+     let current = reader.stream_position()?;
+-    let data_len = header.end_offset() - current;
++    // Keepers: the payload must be in the data before a buffer is sized for it.
++    let data_len = header.payload_len(reader, current)?;
+     let mut data = vec![0; data_len as usize];
+     reader.read_exact(&mut data)?;
+ 
+diff --git a/vendor/rawler/src/formats/bmff/ext_cr3/cmt2.rs b/vendor/rawler/src/formats/bmff/ext_cr3/cmt2.rs
+index 398b535..8e52f0c 100644
+--- a/vendor/rawler/src/formats/bmff/ext_cr3/cmt2.rs
++++ b/vendor/rawler/src/formats/bmff/ext_cr3/cmt2.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: the box payload length is refused when the data cannot supply it.
+ 
+ use crate::{formats::bmff::BmffError, formats::tiff::GenericTiffReader};
+ 
+@@ -21,7 +23,8 @@ impl Cmt2Box {
+ impl<R: Read + Seek> ReadBox<&mut R> for Cmt2Box {
+   fn read_box(reader: &mut R, header: BoxHeader) -> Result<Self> {
+     let current = reader.stream_position()?;
+-    let data_len = header.end_offset() - current;
++    // Keepers: the payload must be in the data before a buffer is sized for it.
++    let data_len = header.payload_len(reader, current)?;
+     let mut data = vec![0; data_len as usize];
+     reader.read_exact(&mut data)?;
+ 
+diff --git a/vendor/rawler/src/formats/bmff/ext_cr3/cmt3.rs b/vendor/rawler/src/formats/bmff/ext_cr3/cmt3.rs
+index 66e7ff9..3b6275e 100644
+--- a/vendor/rawler/src/formats/bmff/ext_cr3/cmt3.rs
++++ b/vendor/rawler/src/formats/bmff/ext_cr3/cmt3.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: the box payload length is refused when the data cannot supply it.
+ 
+ use crate::{formats::bmff::BmffError, formats::tiff::GenericTiffReader};
+ 
+@@ -21,7 +23,8 @@ impl Cmt3Box {
+ impl<R: Read + Seek> ReadBox<&mut R> for Cmt3Box {
+   fn read_box(reader: &mut R, header: BoxHeader) -> Result<Self> {
+     let current = reader.stream_position()?;
+-    let data_len = header.end_offset() - current;
++    // Keepers: the payload must be in the data before a buffer is sized for it.
++    let data_len = header.payload_len(reader, current)?;
+     let mut data = vec![0; data_len as usize];
+     reader.read_exact(&mut data)?;
+ 
+diff --git a/vendor/rawler/src/formats/bmff/ext_cr3/cmt4.rs b/vendor/rawler/src/formats/bmff/ext_cr3/cmt4.rs
+index 1afbf1a..e746cb9 100644
+--- a/vendor/rawler/src/formats/bmff/ext_cr3/cmt4.rs
++++ b/vendor/rawler/src/formats/bmff/ext_cr3/cmt4.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: the box payload length is refused when the data cannot supply it.
+ 
+ use crate::{formats::bmff::BmffError, formats::tiff::GenericTiffReader};
+ 
+@@ -21,7 +23,8 @@ impl Cmt4Box {
+ impl<R: Read + Seek> ReadBox<&mut R> for Cmt4Box {
+   fn read_box(reader: &mut R, header: BoxHeader) -> Result<Self> {
+     let current = reader.stream_position()?;
+-    let data_len = header.end_offset() - current;
++    // Keepers: the payload must be in the data before a buffer is sized for it.
++    let data_len = header.payload_len(reader, current)?;
+     let mut data = vec![0; data_len as usize];
+     reader.read_exact(&mut data)?;
+ 
+diff --git a/vendor/rawler/src/formats/bmff/ext_cr3/cnop.rs b/vendor/rawler/src/formats/bmff/ext_cr3/cnop.rs
+index efe0470..676126f 100644
+--- a/vendor/rawler/src/formats/bmff/ext_cr3/cnop.rs
++++ b/vendor/rawler/src/formats/bmff/ext_cr3/cnop.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: the box payload length is refused when the data cannot supply it.
+ 
+ use super::super::{BoxHeader, FourCC, ReadBox, Result};
+ use serde::{Deserialize, Serialize};
+@@ -18,7 +20,8 @@ impl CnopBox {
+ impl<R: Read + Seek> ReadBox<&mut R> for CnopBox {
+   fn read_box(reader: &mut R, header: BoxHeader) -> Result<Self> {
+     let current = reader.stream_position()?;
+-    let data_len = header.end_offset() - current;
++    // Keepers: the payload must be in the data before a buffer is sized for it.
++    let data_len = header.payload_len(reader, current)?;
+     let mut data = vec![0; data_len as usize];
+     reader.read_exact(&mut data)?;
+ 
+diff --git a/vendor/rawler/src/formats/bmff/ext_cr3/ctmd.rs b/vendor/rawler/src/formats/bmff/ext_cr3/ctmd.rs
+index 7c87781..9f8e899 100644
+--- a/vendor/rawler/src/formats/bmff/ext_cr3/ctmd.rs
++++ b/vendor/rawler/src/formats/bmff/ext_cr3/ctmd.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: a table count is refused when the data cannot supply the table.
+ 
+ use super::super::{BoxHeader, FourCC, ReadBox, Result};
+ use byteorder::{BigEndian, ReadBytesExt};
+@@ -42,6 +44,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for CtmdBox {
+     let data_ref_index = reader.read_u16::<BigEndian>()?;
+     let rec_count = reader.read_u32::<BigEndian>()?;
+ 
++    // Keepers: the records (8 bytes each) must be in the data before a buffer is sized for them.
++    crate::formats::bmff::check_available(reader, u64::from(rec_count) * 8)?;
+     let mut records = Vec::with_capacity(rec_count as usize);
+ 
+     //let mut current = reader.seek(SeekFrom::Current(0))?;
+diff --git a/vendor/rawler/src/formats/bmff/mod.rs b/vendor/rawler/src/formats/bmff/mod.rs
+index 4127787..0a4cbfa 100644
+--- a/vendor/rawler/src/formats/bmff/mod.rs
++++ b/vendor/rawler/src/formats/bmff/mod.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2020 Alfred Gutierrez
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: BoxHeader::payload_len and check_available refuse lengths the data cannot supply.
+ 
+ use std::{
+   fmt,
+@@ -95,6 +97,18 @@ impl BoxHeader {
+     self.offset + self.size
+   }
+ 
++  /// Keepers: the bytes from `current` (the reader's position) to this box's
++  /// end, refused when that arithmetic overflows or the data ends first.
++  pub(crate) fn payload_len<R: Seek>(&self, reader: &mut R, current: u64) -> Result<u64> {
++    let len = self
++      .offset
++      .checked_add(self.size)
++      .and_then(|end| end.checked_sub(current))
++      .ok_or_else(|| BmffError::Parse(format!("rawler: box of {} bytes at offset {} ends before its data", self.size, self.offset)))?;
++    check_available(reader, len)?;
++    Ok(len)
++  }
++
+   pub fn make_view<'a>(&self, buffer: &'a [u8], skip: usize, limit: usize) -> &'a [u8] {
+     let start = (self.offset + self.header_len) as usize + skip;
+     if limit == 0 {
+@@ -105,6 +119,12 @@ impl BoxHeader {
+   }
+ }
+ 
++/// Keepers: `crate::formats::check_available` as a BMFF parse error, so a
++/// count or length a box declares cannot size a buffer beyond the data.
++pub(crate) fn check_available<R: Seek>(reader: &mut R, len: u64) -> Result<()> {
++  crate::formats::check_available(reader, len).map_err(|e| BmffError::Parse(e.to_string()))
++}
++
+ pub trait BmffBox: Sized {
+   fn size(&self) -> u64;
+ 
+diff --git a/vendor/rawler/src/formats/bmff/stsc.rs b/vendor/rawler/src/formats/bmff/stsc.rs
+index 47a66fc..f10b327 100644
+--- a/vendor/rawler/src/formats/bmff/stsc.rs
++++ b/vendor/rawler/src/formats/bmff/stsc.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2020 Alfred Gutierrez
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: a table count is refused when the data cannot supply the table.
+ 
+ use super::{BoxHeader, FourCC, ReadBox, Result, read_box_header_ext};
+ use byteorder::{BigEndian, ReadBytesExt};
+@@ -42,6 +44,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for StscBox {
+     let (version, flags) = read_box_header_ext(reader)?;
+ 
+     let entry_count = reader.read_u32::<BigEndian>()?;
++    // Keepers: the table (12 bytes an entry) must be in the data before a buffer is sized for it.
++    super::check_available(reader, u64::from(entry_count) * 12)?;
+     let mut entries = Vec::with_capacity(entry_count as usize);
+ 
+     // Reader for a single stsc entry
+diff --git a/vendor/rawler/src/formats/bmff/stsz.rs b/vendor/rawler/src/formats/bmff/stsz.rs
+index 82e191f..d406cf7 100644
+--- a/vendor/rawler/src/formats/bmff/stsz.rs
++++ b/vendor/rawler/src/formats/bmff/stsz.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2020 Alfred Gutierrez
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: a table count is refused when the data cannot supply the table.
+ 
+ use super::{BoxHeader, FourCC, ReadBox, Result, read_box_header_ext};
+ use byteorder::{BigEndian, ReadBytesExt};
+@@ -35,7 +37,12 @@ impl<R: Read + Seek> ReadBox<&mut R> for StszBox {
+ 
+     let sample_size = reader.read_u32::<BigEndian>()?;
+     let sample_count = reader.read_u32::<BigEndian>()?;
+-    let mut sample_sizes = Vec::with_capacity(sample_count as usize);
++    // Keepers: a table (4 bytes a sample) must be in the data before a buffer
++    // is sized for it, and a fixed sample size has no table, only one entry.
++    if sample_size == 0 {
++      super::check_available(reader, u64::from(sample_count) * 4)?;
++    }
++    let mut sample_sizes = Vec::with_capacity(if sample_size == 0 { sample_count as usize } else { 1 });
+     if sample_size == 0 {
+       for _ in 0..sample_count {
+         let sample_number = reader.read_u32::<BigEndian>()?;
+diff --git a/vendor/rawler/src/formats/bmff/stts.rs b/vendor/rawler/src/formats/bmff/stts.rs
+index c3bcbb8..21488e9 100644
+--- a/vendor/rawler/src/formats/bmff/stts.rs
++++ b/vendor/rawler/src/formats/bmff/stts.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2020 Alfred Gutierrez
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: a table count is refused when the data cannot supply the table.
+ 
+ use super::{BoxHeader, FourCC, ReadBox, Result, read_box_header_ext};
+ use byteorder::{BigEndian, ReadBytesExt};
+@@ -30,6 +32,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for SttsBox {
+     let (version, flags) = read_box_header_ext(reader)?;
+ 
+     let entry_count = reader.read_u32::<BigEndian>()?;
++    // Keepers: the table (8 bytes an entry) must be in the data before a buffer is sized for it.
++    super::check_available(reader, u64::from(entry_count) * 8)?;
+     let mut entries = Vec::with_capacity(entry_count as usize);
+     for _i in 0..entry_count {
+       let entry = SttsEntry {
+diff --git a/vendor/rawler/src/formats/mod.rs b/vendor/rawler/src/formats/mod.rs
+index 3b373a4..2c5becc 100644
+--- a/vendor/rawler/src/formats/mod.rs
++++ b/vendor/rawler/src/formats/mod.rs
+@@ -1,7 +1,30 @@
+ // SPDX-License-Identifier: LGPL-2.1
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: adds check_available, which refuses a file-declared length the data cannot supply.
+ 
+ pub mod bmff;
+ pub mod ciff;
+ pub mod jfif;
+ pub mod tiff;
++
++/// Keepers: `Ok` when `len` more bytes can be read from `reader`'s current
++/// position, an `UnexpectedEof` error otherwise. The position is unchanged.
++///
++/// Called before a buffer is allocated from a count or length the file
++/// declares: an honest file always holds the bytes it declares, and a forged
++/// count must not size an allocation beyond the data, which would abort the
++/// process if no allocator could meet it.
++pub(crate) fn check_available<R: std::io::Seek>(reader: &mut R, len: u64) -> std::io::Result<()> {
++  use std::io::SeekFrom;
++  let pos = reader.stream_position()?;
++  let end = reader.seek(SeekFrom::End(0))?;
++  reader.seek(SeekFrom::Start(pos))?;
++  if len > end.saturating_sub(pos) {
++    return Err(std::io::Error::new(
++      std::io::ErrorKind::UnexpectedEof,
++      format!("rawler: {} bytes declared at offset {} run past the end of the data ({} bytes)", len, pos, end),
++    ));
++  }
++  Ok(())
++}
+diff --git a/vendor/rawler/src/formats/tiff/entry.rs b/vendor/rawler/src/formats/tiff/entry.rs
+index 6d32e95..ab99b37 100644
+--- a/vendor/rawler/src/formats/tiff/entry.rs
++++ b/vendor/rawler/src/formats/tiff/entry.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: Entry::parse refuses a value count the data cannot supply before allocating.
+ 
+ use std::io::{Read, Seek};
+ 
+@@ -106,6 +108,8 @@ impl Entry {
+     }
+ 
+     reader.goto(base + offset)?;
++    // Keepers: the values must be in the data before a buffer is sized for them.
++    reader.check_available(u64::from(count) << DATASHIFTS[compat_typ as usize])?;
+     let entry = match typ {
+       TYPE_BYTE => {
+         let mut v = vec![0; count as usize];
+diff --git a/vendor/rawler/src/formats/tiff/ifd.rs b/vendor/rawler/src/formats/tiff/ifd.rs
+index 5b5239a..5fbe1d0 100644
+--- a/vendor/rawler/src/formats/tiff/ifd.rs
++++ b/vendor/rawler/src/formats/tiff/ifd.rs
+@@ -1,5 +1,9 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: IFD::sub_buf refuses a length the data cannot supply before allocating.
++// MODIFIED by the Keepers project on 2026-12-01 (notice under LGPL-2.1 section 2(b)).
++// Change: IFD::strip_data_with_size, backported from upstream dnglab commit ad83f89.
+ 
+ use super::{
+   Entry, Result, TiffError, Value, apply_corr,
+@@ -474,8 +478,10 @@ impl IFD {
+ 
+   pub fn sub_buf<R: Read + Seek>(&self, reader: &mut R, offset: usize, len: usize) -> Result<Vec<u8>> {
+     //&buf[self.start_offset+offset..self.start_offset+offset+len]
+-    let mut buf = vec![0; len];
++    // Keepers: seek first, so the length is checked against the data before a buffer is sized for it.
+     reader.seek(SeekFrom::Start(self.base as u64 + offset as u64))?;
++    crate::formats::check_available(reader, len as u64)?;
++    let mut buf = vec![0; len];
+     reader.read_exact(&mut buf)?;
+     Ok(buf)
+   }
+@@ -505,6 +511,18 @@ impl IFD {
+   /// If there exists a single strip only or if all strips are continous,
+   /// the second return value contains the whole strip data in a single slice.
+   pub fn strip_data<'a>(&self, rawsource: &'a RawSource) -> Result<(Vec<&'a [u8]>, Option<&'a [u8]>)> {
++    self.strip_data_with_size(rawsource, |_| None)
++  }
++
++  /// Byte slices of the strips like [`Self::strip_data`]. `size(strip)` is the
++  /// number of bytes the data of strip `strip` has if its size is fixed, like
++  /// for uncompressed data. A strip with a smaller StripByteCounts value is
++  /// read with that size if the file has the bytes: the Hasselblad L2D-20c
++  /// counts the bytes of the columns of the ActiveArea only.
++  ///
++  /// Keepers: backported from upstream dnglab commit ad83f89, adapted to this
++  /// version's reading of the two tags.
++  pub fn strip_data_with_size<'a>(&self, rawsource: &'a RawSource, size: impl Fn(usize) -> Option<u64>) -> Result<(Vec<&'a [u8]>, Option<&'a [u8]>)> {
+     if !self.has_entry(TiffCommonTag::StripOffsets) {
+       return Err(TiffError::General("IFD contains no strip data".into()));
+     }
+@@ -513,36 +531,54 @@ impl IFD {
+     } else {
+       return Err(TiffError::General("Invalid datatype for StripOffsets".to_string()));
+     };
+-    let sizes = if let Some(Entry { value: Value::Long(data), .. }) = self.get_entry(TiffCommonTag::StripByteCounts) {
++    let byte_counts = if let Some(Entry { value: Value::Long(data), .. }) = self.get_entry(TiffCommonTag::StripByteCounts) {
+       data
+     } else {
+       return Err(TiffError::General("Invalid datatype for StripByteCounts".to_string()));
+     };
+ 
+-    if offsets.len() != sizes.len() {
++    if offsets.len() != byte_counts.len() {
+       return Err(TiffError::General(format!(
+         "Can't get data from strips: offsets has len {} but sizes has len {}",
+         offsets.len(),
+-        sizes.len()
++        byte_counts.len()
+       )));
+     }
+ 
++    let sizes: Vec<u64> = offsets
++      .iter()
++      .zip(byte_counts.iter())
++      .enumerate()
++      .map(|(strip, (&offset, &count))| match size(strip) {
++        Some(needed) if needed > u64::from(count) && rawsource.subview(self.base as u64 + u64::from(offset), needed).is_ok() => {
++          log::warn!(
++            "TIFF: strip {} has a StripByteCounts value of {} bytes, but its data has {} bytes, reading them",
++            strip,
++            count,
++            needed
++          );
++          needed
++        }
++        _ => u64::from(count),
++      })
++      .collect();
++
+     // Check if all slices are continous
+     let (is_continous, end_off) =
+       offsets.iter().zip(sizes.iter()).fold(
+-        (true, offsets[0]),
++        (true, offsets[0] as u64),
+         |acc, val| {
+-          if acc.0 && acc.1 == *val.0 { (true, acc.1 + *val.1) } else { (false, 0) }
++          if acc.0 && acc.1 == *val.0 as u64 { (true, acc.1 + *val.1) } else { (false, 0) }
+         },
+       );
+ 
+     let mut subviews = Vec::with_capacity(offsets.len());
+     for (offset, size) in offsets.iter().zip(sizes.iter()) {
+-      subviews.push(rawsource.subview((self.base + *offset) as u64, *size as u64)?);
++      subviews.push(rawsource.subview((self.base + *offset) as u64, *size)?);
+     }
+ 
+     let continous = if is_continous {
+-      Some(rawsource.subview((self.base + offsets[0]) as u64, (end_off - offsets[0]) as u64)?)
++      Some(rawsource.subview((self.base + offsets[0]) as u64, end_off - offsets[0] as u64)?)
+     } else {
+       None
+     };
+diff --git a/vendor/rawler/src/formats/tiff/reader.rs b/vendor/rawler/src/formats/tiff/reader.rs
+index dc6910c..693ceab 100644
+--- a/vendor/rawler/src/formats/tiff/reader.rs
++++ b/vendor/rawler/src/formats/tiff/reader.rs
+@@ -1,5 +1,9 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: EndianReader::check_available refuses unsuppliable tag counts; a looping IFD chain ends.
++// MODIFIED by the Keepers project on 2026-12-01 (notice under LGPL-2.1 section 2(b)).
++// Change: a refused tag count leaves the reader at the end of the data, as the refused read would.
+ 
+ use super::{Entry, IFD, Result, TiffError, apply_corr, entry::RawEntry, file::TiffFile};
+ use crate::{
+@@ -167,7 +171,9 @@ pub trait TiffReader {
+ 
+     next_ifd = apply_corr(next_ifd, self.file().corr);
+     let mut chain = Vec::new();
+-    while next_ifd != 0 {
++    // Keepers: an honest chain never comes back to an IFD; one that does ends there.
++    let mut seen = std::collections::HashSet::new();
++    while next_ifd != 0 && seen.insert(next_ifd) {
+       // TODO: check if offset is in range
+       let mut multi_sub_tags = self.wellknown_sub_ifd_tags();
+       multi_sub_tags.extend_from_slice(sub_tags);
+@@ -299,6 +305,18 @@ impl<'a, R: Read + Seek + 'a> EndianReader<'a, R> {
+ 
+     // TODO: try_from?
+   }
++
++  /// Keepers: an error when fewer than `len` bytes remain from the current
++  /// position (see `crate::formats::check_available`). On refusal the reader
++  /// is left at the end of the data, where the refused read would have left
++  /// it, so the IFD reader goes on exactly as it did before this check.
++  pub fn check_available(&mut self, len: u64) -> Result<()> {
++    if let Err(err) = crate::formats::check_available(self.inner, len) {
++      self.inner.seek(SeekFrom::End(0))?;
++      return Err(err.into());
++    }
++    Ok(())
++  }
+ }
+ 
+ impl<'a, R: Read + Seek + 'a> ReadByteOrder for EndianReader<'a, R> {
+diff --git a/vendor/rawler/src/imgop/develop.rs b/vendor/rawler/src/imgop/develop.rs
+index 96d7e44..77f8aa9 100644
+--- a/vendor/rawler/src/imgop/develop.rs
++++ b/vendor/rawler/src/imgop/develop.rs
+@@ -1,3 +1,6 @@
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: the demosaic's region of interest must lie inside the image.
++
+ use std::{
+   io::{self, Seek, Write},
+   path::Path,
+@@ -197,6 +200,17 @@ impl RawDevelop {
+             } else {
+               pixels.rect()
+             };
++            // Keepers: the region comes from the file (ActiveArea); it must lie inside the
++            // image before a demosaic sizes a buffer from it or reads through it.
++            if !crate::pixarray::rect_inside(roi, pixels.width, pixels.height) {
++              return Err(
++                format!(
++                  "rawler: an active area of {}x{} at ({}, {}) is outside the {}x{} image",
++                  roi.d.w, roi.d.h, roi.p.x, roi.p.y, pixels.width, pixels.height
++                )
++                .into(),
++              );
++            }
+             if config.cfa.is_rgb() && config.sensor == SensorType::Bayer {
+               let ppg = PPGDemosaic::new();
+               let mut rgb = ppg.demosaic(&pixels, &config.cfa, &config.colors, roi);
+diff --git a/vendor/rawler/src/pixarray.rs b/vendor/rawler/src/pixarray.rs
+index 9f46fac..da98e47 100644
+--- a/vendor/rawler/src/pixarray.rs
++++ b/vendor/rawler/src/pixarray.rs
+@@ -1,3 +1,6 @@
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: image buffers sized from file dimensions panic above a fixed limit, and crops are checked before allocating.
++
+ use std::cell::UnsafeCell;
+ 
+ use itertools::Itertools;
+@@ -10,6 +13,61 @@ use crate::{
+   imgop::{Dim2, Point, Rect},
+ };
+ 
++/// Keepers: the most elements one image buffer may hold, 2^29 (536,870,912).
++///
++/// Image buffers are sized from dimensions a file declares, and allocating
++/// them is infallible: a size no allocator can meet aborts the process, and
++/// no caller can catch an abort. Above this limit a buffer is refused with a
++/// panic instead, which unwinds. 2^29 elements is 1 GiB of `u16` samples and
++/// 2 GiB of `f32`; no camera sensor comes near it. This limit is for buffers
++/// of samples (`Pix2D`, and the CR3 decoder's own).
++pub const MAX_IMAGE_ELEMENTS: usize = 1 << 29;
++
++/// Keepers: the most pixels one `Color2D` buffer may hold, 2^28
++/// (268,435,456). A `Color2D` holds a whole pixel per element (three or four
++/// `f32`), so its limit is in pixels: 3 GiB of RGB `f32`, 4 GiB of four-channel.
++pub const MAX_COLOR_ELEMENTS: usize = 1 << 28;
++
++/// Keepers: the element count of a `width` x `height` image buffer, checked
++/// against [`MAX_IMAGE_ELEMENTS`]. A zero side counts as one, so one row or
++/// one column of a buffer is held to the limit too.
++///
++/// # Panics
++/// When the count overflows or is over the limit. The message names both
++/// sides and the limit.
++pub fn image_elements(width: usize, height: usize) -> usize {
++  elements_within(width, height, MAX_IMAGE_ELEMENTS)
++}
++
++/// Keepers: [`image_elements`] for a `Color2D`, against [`MAX_COLOR_ELEMENTS`].
++pub fn color_elements(width: usize, height: usize) -> usize {
++  elements_within(width, height, MAX_COLOR_ELEMENTS)
++}
++
++fn elements_within(width: usize, height: usize, limit: usize) -> usize {
++  match width.max(1).checked_mul(height.max(1)) {
++    Some(n) if n <= limit => width * height,
++    _ => panic!("rawler: a {}x{} image buffer is over the limit of {} elements", width, height, limit),
++  }
++}
++
++/// Keepers: panics unless `area` lies inside a `width` x `height` image,
++/// checked before a crop sizes a buffer from it (a crop rectangle can come
++/// from the file).
++fn assert_inside(area: Rect, width: usize, height: usize) {
++  if !rect_inside(area, width, height) {
++    panic!("rawler: a crop of {}x{} at ({}, {}) is outside the {}x{} image", area.d.w, area.d.h, area.p.x, area.p.y, width, height);
++  }
++}
++
++/// Keepers: whether `area` lies inside a `width` x `height` image, with
++/// overflow-checked edges.
++pub(crate) fn rect_inside(area: Rect, width: usize, height: usize) -> bool {
++  let right = area.p.x.checked_add(area.d.w);
++  let bottom = area.p.y.checked_add(area.d.h);
++  right.is_some_and(|r| r <= width) && bottom.is_some_and(|b| b <= height)
++}
++
+ pub trait SubPixel: Default + std::fmt::Debug + Clone + Copy + Send + Sync + Into<Rational> {
+   fn as_f32(self) -> f32;
+   fn as_u16(self) -> u16;
+@@ -64,7 +122,7 @@ where
+   }
+ 
+   pub fn new(width: usize, height: usize) -> Self {
+-    let data = vec![T::default(); width * height];
++    let data = vec![T::default(); image_elements(width, height)];
+     Self {
+       data,
+       width,
+@@ -74,7 +132,7 @@ where
+   }
+ 
+   pub fn new_uninit(width: usize, height: usize) -> Self {
+-    let data = Vec::with_capacity(width * height);
++    let data = Vec::with_capacity(image_elements(width, height));
+     Self {
+       data,
+       width,
+@@ -217,6 +275,7 @@ fn crop<T>(pixbuf: &Pix2D<T>, area: Rect) -> Pix2D<T>
+ where
+   T: SubPixel,
+ {
++  assert_inside(area, pixbuf.width, pixbuf.height);
+   let mut output;
+   if pixbuf.initialized {
+     output = Pix2D::<T>::new(area.width(), area.height());
+@@ -372,12 +431,12 @@ where
+   }
+ 
+   pub fn new(width: usize, height: usize) -> Self {
+-    let data = vec![<[T; N]>::default(); width * height];
++    let data = vec![<[T; N]>::default(); color_elements(width, height)];
+     Self { data, width, height }
+   }
+ 
+   pub fn new_with_default(width: usize, height: usize, default: T) -> Self {
+-    let data = vec![[default; N]; width * height];
++    let data = vec![[default; N]; color_elements(width, height)];
+     Self { data, width, height }
+   }
+ 
+@@ -474,9 +533,8 @@ where
+   }
+ 
+   pub fn crop(&self, area: Rect) -> Self {
+-    let mut output = Vec::with_capacity(area.d.h * area.d.w);
+-    assert!(area.p.y + area.d.h <= self.height);
+-    assert!(area.p.x + area.d.w <= self.width);
++    assert_inside(area, self.width, self.height);
++    let mut output = Vec::with_capacity(color_elements(area.d.w, area.d.h));
+     output.extend(
+       self
+         .pixels()
+diff --git a/vendor/rawler/src/pumps.rs b/vendor/rawler/src/pumps.rs
+index f187554..60e9ac1 100644
+--- a/vendor/rawler/src/pumps.rs
++++ b/vendor/rawler/src/pumps.rs
+@@ -1,3 +1,6 @@
++// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
++// Change: ByteStream::get_bytes refuses a length past the buffer before allocating.
++
+ use std::slice::Chunks;
+ 
+ use crate::bits::*;
+@@ -398,6 +401,10 @@ impl<'a> ByteStream<'a> {
+ 
+   #[inline(always)]
+   pub fn get_bytes(&mut self, n: usize) -> Vec<u8> {
++    // Keepers: the bytes must be in the buffer before a buffer is sized for them.
++    if self.pos.checked_add(n).is_none_or(|end| end > self.buffer.len()) {
++      panic!("rawler: {} bytes asked for at offset {} of a {} byte buffer", n, self.pos, self.buffer.len());
++    }
+     let mut val = Vec::with_capacity(n);
+     val.extend_from_slice(&self.buffer[self.pos..self.pos + n]);
+     self.pos += n;

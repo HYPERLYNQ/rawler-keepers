@@ -1,3 +1,6 @@
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: ByteStream::get_bytes refuses a length past the buffer before allocating.
+
 use std::slice::Chunks;
 
 use crate::bits::*;
@@ -398,6 +401,10 @@ impl<'a> ByteStream<'a> {
 
   #[inline(always)]
   pub fn get_bytes(&mut self, n: usize) -> Vec<u8> {
+    // Keepers: the bytes must be in the buffer before a buffer is sized for them.
+    if self.pos.checked_add(n).is_none_or(|end| end > self.buffer.len()) {
+      panic!("rawler: {} bytes asked for at offset {} of a {} byte buffer", n, self.pos, self.buffer.len());
+    }
     let mut val = Vec::with_capacity(n);
     val.extend_from_slice(&self.buffer[self.pos..self.pos + n]);
     self.pos += n;

@@ -1,3 +1,6 @@
+// MODIFIED by the Keepers project on 2026-12-01 (notice under LGPL-2.1 section 2(b)).
+// Change: PackedDecompressor::data_size for u16, backported from upstream dnglab commit ad83f89.
+
 //! Unpacking of packed bits.
 //!
 //! Raw image data stored with `CompressionMethod::None` packs samples
@@ -73,6 +76,14 @@ impl<'a> Decompressor<'a, u16> for PackedDecompressor {
 
   fn can_skip_rows(&self) -> bool {
     true
+  }
+
+  /// The lines are packed without padding, like the unpackers read them
+  fn data_size(&self, rows: usize, line_width: usize) -> Option<usize> {
+    rows
+      .checked_mul(line_width)?
+      .checked_mul(self.bps as usize)
+      .map(|bits| bits.div_ceil(u8::BITS as usize))
   }
 }
 

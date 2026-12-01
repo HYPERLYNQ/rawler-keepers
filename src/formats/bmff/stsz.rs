@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright 2020 Alfred Gutierrez
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: a table count is refused when the data cannot supply the table.
 
 use super::{BoxHeader, FourCC, ReadBox, Result, read_box_header_ext};
 use byteorder::{BigEndian, ReadBytesExt};
@@ -35,7 +37,12 @@ impl<R: Read + Seek> ReadBox<&mut R> for StszBox {
 
     let sample_size = reader.read_u32::<BigEndian>()?;
     let sample_count = reader.read_u32::<BigEndian>()?;
-    let mut sample_sizes = Vec::with_capacity(sample_count as usize);
+    // Keepers: a table (4 bytes a sample) must be in the data before a buffer
+    // is sized for it, and a fixed sample size has no table, only one entry.
+    if sample_size == 0 {
+      super::check_available(reader, u64::from(sample_count) * 4)?;
+    }
+    let mut sample_sizes = Vec::with_capacity(if sample_size == 0 { sample_count as usize } else { 1 });
     if sample_size == 0 {
       for _ in 0..sample_count {
         let sample_number = reader.read_u32::<BigEndian>()?;

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1
 // Copyright 2025 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: LookupTable::new_with_bits builds at most 2^16 entries, enough for every u16 index.
+// MODIFIED by the Keepers project on 2026-12-01 (notice under LGPL-2.1 section 2(b)).
+// Change: LookupTable::dither takes the last entry past the table and caps its result (as upstream main).
 //
 // Floating-Point trait was ported from rawspeed:
 // https://github.com/darktable-org/rawspeed/blob/6815b8ca1469234768edc9ddce8b7efb419381bf/src/librawspeed/common/FloatingPoint.h
@@ -227,6 +231,9 @@ impl LookupTable {
   }
 
   pub fn new_with_bits(table: &[u16], bits: u32) -> LookupTable {
+    // Keepers: the table holds 2^bits entries and `bits` can come from the
+    // file (a DNG's BitsPerSample); a table indexed by `u16` has no use for more than 2^16.
+    let bits = bits.min(16);
     assert!(!table.is_empty());
     if table.len() >= 1 << bits {
       Self::new(table)
@@ -243,14 +250,18 @@ impl LookupTable {
   //    val
   //  }
 
+  /// Keepers (as upstream's main branch): values beyond the table use its
+  /// last entry, as the DNG specification says, and an empty table gives 0.
+  /// The dithered result is capped at `u16::MAX`; 0.8.0 let it wrap, so a
+  /// bright sample at the top of the table came out near black.
   #[inline(always)]
   pub fn dither(&self, value: u16, rand: &mut u32) -> u16 {
-    let (_, sbase, sdelta) = self.table[value as usize];
+    let (_, sbase, sdelta) = self.table.get(value as usize).or(self.table.last()).copied().unwrap_or_default();
     let base = sbase as u32;
     let delta = sdelta as u32;
     let pixel = base + ((delta * (*rand & 2047) + 1024) >> 12);
     *rand = 15700 * (*rand & 65535) + (*rand >> 16);
-    pixel as u16
+    pixel.min(u32::from(u16::MAX)) as u16
   }
 }
 

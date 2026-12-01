@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: Entry::parse refuses a value count the data cannot supply before allocating.
 
 use std::io::{Read, Seek};
 
@@ -106,6 +108,8 @@ impl Entry {
     }
 
     reader.goto(base + offset)?;
+    // Keepers: the values must be in the data before a buffer is sized for them.
+    reader.check_available(u64::from(count) << DATASHIFTS[compat_typ as usize])?;
     let entry = match typ {
       TYPE_BYTE => {
         let mut v = vec![0; count as usize];

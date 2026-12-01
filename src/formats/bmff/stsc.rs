@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright 2020 Alfred Gutierrez
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: a table count is refused when the data cannot supply the table.
 
 use super::{BoxHeader, FourCC, ReadBox, Result, read_box_header_ext};
 use byteorder::{BigEndian, ReadBytesExt};
@@ -42,6 +44,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for StscBox {
     let (version, flags) = read_box_header_ext(reader)?;
 
     let entry_count = reader.read_u32::<BigEndian>()?;
+    // Keepers: the table (12 bytes an entry) must be in the data before a buffer is sized for it.
+    super::check_available(reader, u64::from(entry_count) * 12)?;
     let mut entries = Vec::with_capacity(entry_count as usize);
 
     // Reader for a single stsc entry

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright 2020 Alfred Gutierrez
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: a table count is refused when the data cannot supply the table.
 
 use byteorder::{BigEndian, ReadBytesExt};
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for Co64Box {
     let (version, flags) = read_box_header_ext(reader)?;
 
     let entry_count = reader.read_u32::<BigEndian>()?;
+    // Keepers: the table (8 bytes an entry) must be in the data before a buffer is sized for it.
+    super::check_available(reader, u64::from(entry_count) * 8)?;
     let mut entries = Vec::with_capacity(entry_count as usize);
     for _i in 0..entry_count {
       let chunk_offset = reader.read_u64::<BigEndian>()?;

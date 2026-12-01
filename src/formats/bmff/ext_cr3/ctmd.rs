@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: a table count is refused when the data cannot supply the table.
 
 use super::super::{BoxHeader, FourCC, ReadBox, Result};
 use byteorder::{BigEndian, ReadBytesExt};
@@ -42,6 +44,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for CtmdBox {
     let data_ref_index = reader.read_u16::<BigEndian>()?;
     let rec_count = reader.read_u32::<BigEndian>()?;
 
+    // Keepers: the records (8 bytes each) must be in the data before a buffer is sized for them.
+    crate::formats::bmff::check_available(reader, u64::from(rec_count) * 8)?;
     let mut records = Vec::with_capacity(rec_count as usize);
 
     //let mut current = reader.seek(SeekFrom::Current(0))?;

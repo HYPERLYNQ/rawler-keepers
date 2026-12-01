@@ -1,3 +1,6 @@
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: image buffers sized from file dimensions panic above a fixed limit, and crops are checked before allocating.
+
 use std::cell::UnsafeCell;
 
 use itertools::Itertools;
@@ -9,6 +12,61 @@ use crate::{
   formats::tiff::Rational,
   imgop::{Dim2, Point, Rect},
 };
+
+/// Keepers: the most elements one image buffer may hold, 2^29 (536,870,912).
+///
+/// Image buffers are sized from dimensions a file declares, and allocating
+/// them is infallible: a size no allocator can meet aborts the process, and
+/// no caller can catch an abort. Above this limit a buffer is refused with a
+/// panic instead, which unwinds. 2^29 elements is 1 GiB of `u16` samples and
+/// 2 GiB of `f32`; no camera sensor comes near it. This limit is for buffers
+/// of samples (`Pix2D`, and the CR3 decoder's own).
+pub const MAX_IMAGE_ELEMENTS: usize = 1 << 29;
+
+/// Keepers: the most pixels one `Color2D` buffer may hold, 2^28
+/// (268,435,456). A `Color2D` holds a whole pixel per element (three or four
+/// `f32`), so its limit is in pixels: 3 GiB of RGB `f32`, 4 GiB of four-channel.
+pub const MAX_COLOR_ELEMENTS: usize = 1 << 28;
+
+/// Keepers: the element count of a `width` x `height` image buffer, checked
+/// against [`MAX_IMAGE_ELEMENTS`]. A zero side counts as one, so one row or
+/// one column of a buffer is held to the limit too.
+///
+/// # Panics
+/// When the count overflows or is over the limit. The message names both
+/// sides and the limit.
+pub fn image_elements(width: usize, height: usize) -> usize {
+  elements_within(width, height, MAX_IMAGE_ELEMENTS)
+}
+
+/// Keepers: [`image_elements`] for a `Color2D`, against [`MAX_COLOR_ELEMENTS`].
+pub fn color_elements(width: usize, height: usize) -> usize {
+  elements_within(width, height, MAX_COLOR_ELEMENTS)
+}
+
+fn elements_within(width: usize, height: usize, limit: usize) -> usize {
+  match width.max(1).checked_mul(height.max(1)) {
+    Some(n) if n <= limit => width * height,
+    _ => panic!("rawler: a {}x{} image buffer is over the limit of {} elements", width, height, limit),
+  }
+}
+
+/// Keepers: panics unless `area` lies inside a `width` x `height` image,
+/// checked before a crop sizes a buffer from it (a crop rectangle can come
+/// from the file).
+fn assert_inside(area: Rect, width: usize, height: usize) {
+  if !rect_inside(area, width, height) {
+    panic!("rawler: a crop of {}x{} at ({}, {}) is outside the {}x{} image", area.d.w, area.d.h, area.p.x, area.p.y, width, height);
+  }
+}
+
+/// Keepers: whether `area` lies inside a `width` x `height` image, with
+/// overflow-checked edges.
+pub(crate) fn rect_inside(area: Rect, width: usize, height: usize) -> bool {
+  let right = area.p.x.checked_add(area.d.w);
+  let bottom = area.p.y.checked_add(area.d.h);
+  right.is_some_and(|r| r <= width) && bottom.is_some_and(|b| b <= height)
+}
 
 pub trait SubPixel: Default + std::fmt::Debug + Clone + Copy + Send + Sync + Into<Rational> {
   fn as_f32(self) -> f32;
@@ -64,7 +122,7 @@ where
   }
 
   pub fn new(width: usize, height: usize) -> Self {
-    let data = vec![T::default(); width * height];
+    let data = vec![T::default(); image_elements(width, height)];
     Self {
       data,
       width,
@@ -74,7 +132,7 @@ where
   }
 
   pub fn new_uninit(width: usize, height: usize) -> Self {
-    let data = Vec::with_capacity(width * height);
+    let data = Vec::with_capacity(image_elements(width, height));
     Self {
       data,
       width,
@@ -217,6 +275,7 @@ fn crop<T>(pixbuf: &Pix2D<T>, area: Rect) -> Pix2D<T>
 where
   T: SubPixel,
 {
+  assert_inside(area, pixbuf.width, pixbuf.height);
   let mut output;
   if pixbuf.initialized {
     output = Pix2D::<T>::new(area.width(), area.height());
@@ -372,12 +431,12 @@ where
   }
 
   pub fn new(width: usize, height: usize) -> Self {
-    let data = vec![<[T; N]>::default(); width * height];
+    let data = vec![<[T; N]>::default(); color_elements(width, height)];
     Self { data, width, height }
   }
 
   pub fn new_with_default(width: usize, height: usize, default: T) -> Self {
-    let data = vec![[default; N]; width * height];
+    let data = vec![[default; N]; color_elements(width, height)];
     Self { data, width, height }
   }
 
@@ -474,9 +533,8 @@ where
   }
 
   pub fn crop(&self, area: Rect) -> Self {
-    let mut output = Vec::with_capacity(area.d.h * area.d.w);
-    assert!(area.p.y + area.d.h <= self.height);
-    assert!(area.p.x + area.d.w <= self.width);
+    assert_inside(area, self.width, self.height);
+    let mut output = Vec::with_capacity(color_elements(area.d.w, area.d.h));
     output.extend(
       self
         .pixels()

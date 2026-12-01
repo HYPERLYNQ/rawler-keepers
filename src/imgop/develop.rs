@@ -1,3 +1,6 @@
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: the demosaic's region of interest must lie inside the image.
+
 use std::{
   io::{self, Seek, Write},
   path::Path,
@@ -197,6 +200,17 @@ impl RawDevelop {
             } else {
               pixels.rect()
             };
+            // Keepers: the region comes from the file (ActiveArea); it must lie inside the
+            // image before a demosaic sizes a buffer from it or reads through it.
+            if !crate::pixarray::rect_inside(roi, pixels.width, pixels.height) {
+              return Err(
+                format!(
+                  "rawler: an active area of {}x{} at ({}, {}) is outside the {}x{} image",
+                  roi.d.w, roi.d.h, roi.p.x, roi.p.y, pixels.width, pixels.height
+                )
+                .into(),
+              );
+            }
             if config.cfa.is_rgb() && config.sensor == SensorType::Bayer {
               let ppg = PPGDemosaic::new();
               let mut rgb = ppg.demosaic(&pixels, &config.cfa, &config.colors, roi);

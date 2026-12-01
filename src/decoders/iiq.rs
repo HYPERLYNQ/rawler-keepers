@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1
 // Copyright 2022 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: makernote entry counts and value lengths are refused when the data cannot supply them.
 //
 // This code & comments are partially a rewrite of librawspeed and dcraw.
 //   Copyright 1997-2016 by Dave Coffin, dcoffin a cybercom o net
@@ -185,6 +187,8 @@ fn new_makernote(file: &RawSource, moffset: u64) -> std::io::Result<HashMap<u32,
   let entry_count = stream.read_u32::<LittleEndian>()? as usize; // Skip 8 bytes in IFD
 
   let _ = stream.read_u32::<LittleEndian>()?; // Skip it
+  // Keepers: the entries (16 bytes each) must be in the data before a buffer is sized for them.
+  crate::formats::check_available(stream, entry_count as u64 * 16)?;
   let mut buf = vec![0; entry_count * 16];
   stream.read_exact(&mut buf)?;
 
@@ -204,8 +208,10 @@ fn new_makernote(file: &RawSource, moffset: u64) -> std::io::Result<HashMap<u32,
       }
       // Others should be just ASCII strings
       1 => {
-        let mut v = vec![0; byte_count];
+        // Keepers: seek first, so the string is checked against the data before a buffer is sized for it.
         stream.seek(SeekFrom::Start(moffset + data as u64))?; // skip header
+        crate::formats::check_available(stream, byte_count as u64)?;
+        let mut v = vec![0; byte_count];
         stream.read_exact(&mut v)?;
         let value = tiff::Value::Ascii(tiff::TiffAscii::new_from_raw(&v));
         entries.insert(tag, (byte_count, value));
@@ -693,12 +699,14 @@ impl<'a> IiqDecoder<'a> {
         let stream = &mut file.reader();
         let (len, offset) = (black_col.0, black_col.1.force_u64(0));
         stream.seek(SeekFrom::Start(offset + 8))?;
+        crate::formats::check_available(stream, len as u64)?; // Keepers: in the data before a buffer is sized for it
         let mut cols = vec![0; len / 2]; // u16 size
         for entry in cols.iter_mut() {
           *entry = stream.read_i16::<LittleEndian>()?;
         }
         let (len, offset) = (black_row.0, black_row.1.force_u64(0));
         stream.seek(SeekFrom::Start(offset + 8))?;
+        crate::formats::check_available(stream, len as u64)?; // Keepers: in the data before a buffer is sized for it
         let mut rows = vec![0; len / 2]; // u16 size
         for entry in rows.iter_mut() {
           *entry = stream.read_i16::<LittleEndian>()?;

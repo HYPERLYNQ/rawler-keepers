@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: the box payload length is refused when the data cannot supply it.
 
 use super::super::{BoxHeader, FourCC, ReadBox, Result};
 use serde::{Deserialize, Serialize};
@@ -18,7 +20,8 @@ impl CnopBox {
 impl<R: Read + Seek> ReadBox<&mut R> for CnopBox {
   fn read_box(reader: &mut R, header: BoxHeader) -> Result<Self> {
     let current = reader.stream_position()?;
-    let data_len = header.end_offset() - current;
+    // Keepers: the payload must be in the data before a buffer is sized for it.
+    let data_len = header.payload_len(reader, current)?;
     let mut data = vec![0; data_len as usize];
     reader.read_exact(&mut data)?;
 

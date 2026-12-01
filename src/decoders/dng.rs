@@ -1,3 +1,6 @@
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: SamplesPerPixel is refused outside 1 to 4 where the DNG decoder reads it.
+
 use crate::RawImage;
 use crate::cfa::*;
 use crate::decoders::*;
@@ -36,7 +39,7 @@ impl<'a> Decoder for DngDecoder<'a> {
     let raw = self.get_raw_ifd()?;
     let width = fetch_tiff_tag!(raw, TiffCommonTag::ImageWidth).force_usize(0);
     let height = fetch_tiff_tag!(raw, TiffCommonTag::ImageLength).force_usize(0);
-    let cpp = fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0);
+    let cpp = checked_cpp(fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
     let bits = fetch_tiff_tag!(raw, TiffCommonTag::BitsPerSample).force_u32(0);
     let orientation = Orientation::from_tiff(self.tiff.root_ifd());
 
@@ -307,7 +310,7 @@ impl<'a> DngDecoder<'a> {
   }
 
   fn get_blacklevels(&self, raw: &IFD) -> Result<Option<BlackLevel>> {
-    let cpp = raw.get_entry(TiffCommonTag::SamplesPerPixel).map(|entry| entry.force_usize(0)).unwrap_or(1);
+    let cpp = checked_cpp(raw.get_entry(TiffCommonTag::SamplesPerPixel).map(|entry| entry.force_usize(0)).unwrap_or(1))?; // Keepers: bounded
     if let Some(entry) = raw.get_entry(TiffCommonTag::BlackLevels) {
       let levels = match &entry.value {
         Value::Short(black) => black.iter().copied().map(Rational::from).collect(),
@@ -334,7 +337,7 @@ impl<'a> DngDecoder<'a> {
   }
 
   fn get_whitelevels(&self, raw: &IFD) -> Result<Option<WhiteLevel>> {
-    let cpp = fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0);
+    let cpp = checked_cpp(fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
     if let Some(levels) = raw.get_entry(TiffCommonTag::WhiteLevel) {
       let mut whitelevels = WhiteLevel((0..levels.count()).map(|i| levels.force_u32(i as usize)).collect());
       // Fixes a bug where only a single whitelevel value is given.

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: a CR3 frame is held to pixarray::MAX_IMAGE_ELEMENTS before decoding.
 
 // Original Crx decoder crx.cpp was written by Alexey Danilchenko for libraw.
 // Rewritten in Rust by Daniel Vogelbacher, based on logic found in
@@ -164,6 +166,8 @@ impl CodecParams {
   /// Decoding processes all planes in all tiles and assembles the
   /// decoded planes into proper tile output position and CFA pattern.
   pub fn decode(mut self, mdat: &[u8]) -> Result<Vec<u16>> {
+    // Keepers: the frame is held to the limit before any buffer is sized from it.
+    crate::pixarray::image_elements(self.image_width, self.image_height);
     let instant = Instant::now();
     debug!("Tile configuration: rows: {}, columns: {}", self.tile_rows, self.tile_cols);
     // Build nested Tiles/Planes/Bands

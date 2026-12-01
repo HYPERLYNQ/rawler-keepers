@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: IFD::sub_buf refuses a length the data cannot supply before allocating.
+// MODIFIED by the Keepers project on 2026-12-01 (notice under LGPL-2.1 section 2(b)).
+// Change: IFD::strip_data_with_size, backported from upstream dnglab commit ad83f89.
 
 use super::{
   Entry, Result, TiffError, Value, apply_corr,
@@ -474,8 +478,10 @@ impl IFD {
 
   pub fn sub_buf<R: Read + Seek>(&self, reader: &mut R, offset: usize, len: usize) -> Result<Vec<u8>> {
     //&buf[self.start_offset+offset..self.start_offset+offset+len]
-    let mut buf = vec![0; len];
+    // Keepers: seek first, so the length is checked against the data before a buffer is sized for it.
     reader.seek(SeekFrom::Start(self.base as u64 + offset as u64))?;
+    crate::formats::check_available(reader, len as u64)?;
+    let mut buf = vec![0; len];
     reader.read_exact(&mut buf)?;
     Ok(buf)
   }
@@ -505,6 +511,18 @@ impl IFD {
   /// If there exists a single strip only or if all strips are continous,
   /// the second return value contains the whole strip data in a single slice.
   pub fn strip_data<'a>(&self, rawsource: &'a RawSource) -> Result<(Vec<&'a [u8]>, Option<&'a [u8]>)> {
+    self.strip_data_with_size(rawsource, |_| None)
+  }
+
+  /// Byte slices of the strips like [`Self::strip_data`]. `size(strip)` is the
+  /// number of bytes the data of strip `strip` has if its size is fixed, like
+  /// for uncompressed data. A strip with a smaller StripByteCounts value is
+  /// read with that size if the file has the bytes: the Hasselblad L2D-20c
+  /// counts the bytes of the columns of the ActiveArea only.
+  ///
+  /// Keepers: backported from upstream dnglab commit ad83f89, adapted to this
+  /// version's reading of the two tags.
+  pub fn strip_data_with_size<'a>(&self, rawsource: &'a RawSource, size: impl Fn(usize) -> Option<u64>) -> Result<(Vec<&'a [u8]>, Option<&'a [u8]>)> {
     if !self.has_entry(TiffCommonTag::StripOffsets) {
       return Err(TiffError::General("IFD contains no strip data".into()));
     }
@@ -513,36 +531,54 @@ impl IFD {
     } else {
       return Err(TiffError::General("Invalid datatype for StripOffsets".to_string()));
     };
-    let sizes = if let Some(Entry { value: Value::Long(data), .. }) = self.get_entry(TiffCommonTag::StripByteCounts) {
+    let byte_counts = if let Some(Entry { value: Value::Long(data), .. }) = self.get_entry(TiffCommonTag::StripByteCounts) {
       data
     } else {
       return Err(TiffError::General("Invalid datatype for StripByteCounts".to_string()));
     };
 
-    if offsets.len() != sizes.len() {
+    if offsets.len() != byte_counts.len() {
       return Err(TiffError::General(format!(
         "Can't get data from strips: offsets has len {} but sizes has len {}",
         offsets.len(),
-        sizes.len()
+        byte_counts.len()
       )));
     }
+
+    let sizes: Vec<u64> = offsets
+      .iter()
+      .zip(byte_counts.iter())
+      .enumerate()
+      .map(|(strip, (&offset, &count))| match size(strip) {
+        Some(needed) if needed > u64::from(count) && rawsource.subview(self.base as u64 + u64::from(offset), needed).is_ok() => {
+          log::warn!(
+            "TIFF: strip {} has a StripByteCounts value of {} bytes, but its data has {} bytes, reading them",
+            strip,
+            count,
+            needed
+          );
+          needed
+        }
+        _ => u64::from(count),
+      })
+      .collect();
 
     // Check if all slices are continous
     let (is_continous, end_off) =
       offsets.iter().zip(sizes.iter()).fold(
-        (true, offsets[0]),
+        (true, offsets[0] as u64),
         |acc, val| {
-          if acc.0 && acc.1 == *val.0 { (true, acc.1 + *val.1) } else { (false, 0) }
+          if acc.0 && acc.1 == *val.0 as u64 { (true, acc.1 + *val.1) } else { (false, 0) }
         },
       );
 
     let mut subviews = Vec::with_capacity(offsets.len());
     for (offset, size) in offsets.iter().zip(sizes.iter()) {
-      subviews.push(rawsource.subview((self.base + *offset) as u64, *size as u64)?);
+      subviews.push(rawsource.subview((self.base + *offset) as u64, *size)?);
     }
 
     let continous = if is_continous {
-      Some(rawsource.subview((self.base + offsets[0]) as u64, (end_off - offsets[0]) as u64)?)
+      Some(rawsource.subview((self.base + offsets[0]) as u64, end_off - offsets[0] as u64)?)
     } else {
       None
     };

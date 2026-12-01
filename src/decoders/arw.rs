@@ -1,3 +1,6 @@
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: SamplesPerPixel is refused outside 1 to 4 where the ARW decoder reads it.
+
 use std::cmp;
 use std::io::Cursor;
 
@@ -50,6 +53,7 @@ use super::FormatHint;
 use super::RawDecodeParams;
 use super::RawMetadata;
 use super::ok_cfa_image;
+use super::checked_cpp; // Keepers
 
 const SONY_E_MOUNT: &str = "e-mount";
 const SONY_A_MOUNT: &str = "a-mount";
@@ -141,7 +145,7 @@ impl<'a> Decoder for ArwDecoder<'a> {
         }
       }
       7 => {
-        cpp = fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0);
+        cpp = checked_cpp(fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
         // Starting with A-1, image is compressed in tiles with LJPEG92.
         // Data is RGGB for bayer readout and YCbCr for reduced resolution files.
         ArwDecoder::decode_ljpeg(&self.camera, file, raw, dummy)?
@@ -494,7 +498,7 @@ impl<'a> ArwDecoder<'a> {
     let height = fetch_tiff_tag!(raw, TiffCommonTag::ImageLength).force_usize(0);
     let twidth = fetch_tiff_tag!(raw, TiffCommonTag::TileWidth).force_usize(0);
     let tlength = fetch_tiff_tag!(raw, TiffCommonTag::TileLength).force_usize(0);
-    let cpp = fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0);
+    let cpp = checked_cpp(fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
     let coltiles = (width - 1) / twidth + 1;
     let rowtiles = (height - 1) / tlength + 1;
 

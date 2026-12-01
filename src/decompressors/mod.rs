@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1
 // Copyright 2025 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-12-01 (notice under LGPL-2.1 section 2(b)).
+// Change: Decompressor::data_size, backported from upstream dnglab commit ad83f89.
 
 //! Decompressors for image codecs.
 //!
@@ -121,6 +123,13 @@ where
   /// bitstream, is unable to skip the previous rows as the compressed row length
   /// vary because of entropy coding.
   fn can_skip_rows(&self) -> bool;
+
+  /// Bytes of `rows` lines of `line_width` samples if the data has a fixed
+  /// size, like packed uncompressed data. `None` for data whose size depends
+  /// on its content, like compressed data, or a size that overflows.
+  fn data_size(&self, _rows: usize, _line_width: usize) -> Option<usize> {
+    None
+  }
 }
 
 /// Decompresses a full image by calling a closure once per row in parallel.

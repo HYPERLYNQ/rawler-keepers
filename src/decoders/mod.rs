@@ -1,3 +1,8 @@
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: SamplesPerPixel is refused outside 1 to 4, and width x samples is overflow-checked.
+// MODIFIED by the Keepers project on 2026-12-01 (notice under LGPL-2.1 section 2(b)).
+// Change: decode_strips reads fixed-size strips with their data's size (upstream dnglab commit ad83f89).
+
 use chrono::FixedOffset;
 use chrono::NaiveDateTime;
 use chrono::TimeZone;
@@ -507,6 +512,25 @@ pub(crate) fn ok_cfa_image_with_black_white(camera: Camera, cpp: usize, wb_coeff
 }
    */
 
+/// Keepers: the most samples per pixel a decoder accepts from a file. The
+/// develop step handles 1, 3 and 4 (`RawDevelop::develop_intermediate`,
+/// `_ => todo!()` otherwise) and white balance is `[f32; 4]`, so nothing
+/// downstream can use more.
+pub(crate) const MAX_SAMPLES_PER_PIXEL: usize = 4;
+
+/// Keepers: SamplesPerPixel as a file states it, refused outside 1 to
+/// [`MAX_SAMPLES_PER_PIXEL`] before anything is sized from it.
+pub(crate) fn checked_cpp(cpp: usize) -> Result<usize> {
+  if (1..=MAX_SAMPLES_PER_PIXEL).contains(&cpp) {
+    Ok(cpp)
+  } else {
+    Err(RawlerError::DecoderFailed(format!(
+      "rawler: {} samples per pixel is outside 1 to {}",
+      cpp, MAX_SAMPLES_PER_PIXEL
+    )))
+  }
+}
+
 pub(crate) fn dynamic_image_from_jpeg_interchange_format(ifd: &IFD, rawsource: &RawSource) -> Result<DynamicImage> {
   let offset = fetch_tiff_tag!(ifd, ExifTag::JPEGInterchangeFormat).force_usize(0) as u64;
   let size = fetch_tiff_tag!(ifd, ExifTag::JPEGInterchangeFormatLength).force_usize(0) as u64;
@@ -517,7 +541,7 @@ pub(crate) fn dynamic_image_from_jpeg_interchange_format(ifd: &IFD, rawsource: &
 pub(crate) fn dynamic_image_from_ifd(ifd: &IFD, rawsource: &RawSource) -> Result<DynamicImage> {
   let tiff_width = fetch_tiff_tag!(ifd, TiffCommonTag::ImageWidth).force_usize(0);
   let tiff_height = fetch_tiff_tag!(ifd, TiffCommonTag::ImageLength).force_usize(0);
-  let cpp = fetch_tiff_tag!(ifd, TiffCommonTag::SamplesPerPixel).force_usize(0);
+  let cpp = checked_cpp(fetch_tiff_tag!(ifd, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
   let bits = fetch_tiff_tag!(ifd, TiffCommonTag::BitsPerSample).force_u32(0);
   let image = plain_image_from_ifd(ifd, rawsource)?;
   match image {
@@ -608,7 +632,7 @@ pub fn plain_image_from_ifd(ifd: &IFD, rawsource: &RawSource) -> Result<RawImage
   let endian = ifd.endian;
   let tiff_width = fetch_tiff_tag!(ifd, TiffCommonTag::ImageWidth).force_usize(0);
   let tiff_height = fetch_tiff_tag!(ifd, TiffCommonTag::ImageLength).force_usize(0);
-  let cpp = fetch_tiff_tag!(ifd, TiffCommonTag::SamplesPerPixel).force_usize(0);
+  let cpp = checked_cpp(fetch_tiff_tag!(ifd, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
   let bits = fetch_tiff_tag!(ifd, TiffCommonTag::BitsPerSample).force_u32(0);
   let sample_format = SampleFormat::extract(ifd)?.unwrap_or(SampleFormat::Uint);
   let compression = CompressionMethod::extract(ifd)?.unwrap_or(CompressionMethod::None);
@@ -660,7 +684,9 @@ pub fn plain_image_from_ifd(ifd: &IFD, rawsource: &RawSource) -> Result<RawImage
 
       // We need to crop first, before we do stuff like deinterleaving.
       // Padded pixels on output by LJPEG compression will corrupt deinterleave.
-      pixbuf = pixbuf.into_crop(Rect::new(Point::zero(), Dim2::new(tiff_width * cpp, tiff_height)));
+      // Keepers: overflow-checked.
+      let crop_width = tiff_width.checked_mul(cpp).ok_or("rawler: image width times samples per pixel overflows")?;
+      pixbuf = pixbuf.into_crop(Rect::new(Point::zero(), Dim2::new(crop_width, tiff_height)));
 
       if let Some(lintable) = ifd.get_entry(TiffCommonTag::Linearization) {
         apply_linearization(&mut pixbuf, &lintable.value, bits);
@@ -700,7 +726,9 @@ pub fn plain_image_from_ifd(ifd: &IFD, rawsource: &RawSource) -> Result<RawImage
 
       // We need to crop first, before we do stuff like deinterleaving.
       // Padded pixels on output by LJPEG compression will corrupt deinterleave.
-      pixbuf = pixbuf.into_crop(Rect::new(Point::zero(), Dim2::new(tiff_width * cpp, tiff_height)));
+      // Keepers: overflow-checked.
+      let crop_width = tiff_width.checked_mul(cpp).ok_or("rawler: image width times samples per pixel overflows")?;
+      pixbuf = pixbuf.into_crop(Rect::new(Point::zero(), Dim2::new(crop_width, tiff_height)));
 
       // TODO: other corrections (see u16 code above)?
 
@@ -714,7 +742,9 @@ pub fn plain_image_from_ifd(ifd: &IFD, rawsource: &RawSource) -> Result<RawImage
 ///
 /// Reads strip offsets and byte counts from `raw` (TIFF tags `StripOffsets`,
 /// `StripByteCounts`, `RowsPerStrip`, `ImageWidth`, `ImageLength`, and
-/// `SamplesPerPixel`) and decompresses every strip with `dc`.
+/// `SamplesPerPixel`) and decompresses every strip with `dc`. Strips of data
+/// with a fixed size (see [`Decompressor::data_size`]) are read with that size
+/// if their StripByteCounts value is smaller and the file has the bytes.
 ///
 /// # Arguments
 /// * `file` - Source file handle used to read strip data.
@@ -730,12 +760,17 @@ pub(super) fn decode_strips<T>(file: &RawSource, raw: &IFD, dc: impl for<'a> Dec
 where
   T: SubPixel,
 {
-  let (strips, cont) = raw.strip_data(file)?;
   let width = fetch_tiff_tag!(raw, TiffCommonTag::ImageWidth).force_usize(0);
   let height = fetch_tiff_tag!(raw, TiffCommonTag::ImageLength).force_usize(0);
-  let cpp = fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0);
+  let cpp = checked_cpp(fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
   let rows_per_strip = raw.get_entry(TiffCommonTag::RowsPerStrip).map(|tag| tag.force_usize(0)).unwrap_or(height);
   let line_width = width * cpp;
+  // Keepers: backported from upstream dnglab commit ad83f89.
+  // The last strip has the remaining rows
+  let (strips, cont) = raw.strip_data_with_size(file, |strip| {
+    let rows = rows_per_strip.min(height.saturating_sub(strip.saturating_mul(rows_per_strip)));
+    dc.data_size(rows, line_width).map(|bytes| bytes as u64)
+  })?;
   // If we have a continous buffer, we can optimize decompression of multiple strips.
   if let Some(src) = cont
     && dc.can_skip_rows()
@@ -781,7 +816,7 @@ where
 
   let width = fetch_tiff_tag!(raw, TiffCommonTag::ImageWidth).force_usize(0);
   let height = fetch_tiff_tag!(raw, TiffCommonTag::ImageLength).force_usize(0);
-  let cpp = fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0);
+  let cpp = checked_cpp(fetch_tiff_tag!(raw, TiffCommonTag::SamplesPerPixel).force_usize(0))?; // Keepers: bounded
   let twidth = fetch_tiff_tag!(raw, TiffCommonTag::TileWidth).force_usize(0); // * cpp;
   let tlength = fetch_tiff_tag!(raw, TiffCommonTag::TileLength).force_usize(0);
 
@@ -793,7 +828,9 @@ where
     return Err(format_args!("DNG: trying to decode {} tiles from {} offsets", coltiles * rowtiles, tiles_src.len()).into());
   }
 
-  let mut pixbuf = alloc_image_plain_typed!(T, decode_width * cpp, decode_height, dummy);
+  // Keepers: overflow-checked.
+  let buffer_width = decode_width.checked_mul(cpp).ok_or("rawler: tiled width times samples per pixel overflows")?;
+  let mut pixbuf = alloc_image_plain_typed!(T, buffer_width, decode_height, dummy);
 
   let tiles = pixbuf
     .data

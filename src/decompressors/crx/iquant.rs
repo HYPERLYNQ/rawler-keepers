@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: quantisation tables sized from tile dimensions are held to pixarray::MAX_IMAGE_ELEMENTS.
 
 // Original Crx decoder crx.cpp was written by Alexey Danilchenko for libraw.
 // Rewritten in Rust by Daniel Vogelbacher, based on logic found in
@@ -32,7 +34,7 @@ pub struct QStep {
 impl QStep {
   pub fn new(width: usize, height: usize) -> Self {
     Self {
-      q_step_tbl: Vec::with_capacity(width * height),
+      q_step_tbl: Vec::with_capacity(crate::pixarray::image_elements(width, height)),
       width,
       height,
     }
@@ -242,7 +244,7 @@ impl Tile {
 
         let qp_width = (self.plane_width >> 3) + if self.plane_width & 7 != 0 { 1 } else { 0 };
         let qp_height = (self.plane_height >> 1) + (self.plane_height & 1);
-        let total_qp = qp_width * qp_height;
+        let total_qp = crate::pixarray::image_elements(qp_width, qp_height);
 
         //eprintln!("tile: {} {}", self.width, self.height);
         //eprintln!("qp_width: {}, qp_height: {}, total_qp: {}", qp_width, qp_height, total_qp);

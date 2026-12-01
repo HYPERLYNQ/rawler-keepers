@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright 2020 Alfred Gutierrez
 // Copyright 2021 Daniel Vogelbacher <daniel@chaospixel.com>
+// MODIFIED by the Keepers project on 2026-11-30 (notice under LGPL-2.1 section 2(b)).
+// Change: BoxHeader::payload_len and check_available refuse lengths the data cannot supply.
 
 use std::{
   fmt,
@@ -95,6 +97,18 @@ impl BoxHeader {
     self.offset + self.size
   }
 
+  /// Keepers: the bytes from `current` (the reader's position) to this box's
+  /// end, refused when that arithmetic overflows or the data ends first.
+  pub(crate) fn payload_len<R: Seek>(&self, reader: &mut R, current: u64) -> Result<u64> {
+    let len = self
+      .offset
+      .checked_add(self.size)
+      .and_then(|end| end.checked_sub(current))
+      .ok_or_else(|| BmffError::Parse(format!("rawler: box of {} bytes at offset {} ends before its data", self.size, self.offset)))?;
+    check_available(reader, len)?;
+    Ok(len)
+  }
+
   pub fn make_view<'a>(&self, buffer: &'a [u8], skip: usize, limit: usize) -> &'a [u8] {
     let start = (self.offset + self.header_len) as usize + skip;
     if limit == 0 {
@@ -103,6 +117,12 @@ impl BoxHeader {
       &buffer[start..start + limit]
     }
   }
+}
+
+/// Keepers: `crate::formats::check_available` as a BMFF parse error, so a
+/// count or length a box declares cannot size a buffer beyond the data.
+pub(crate) fn check_available<R: Seek>(reader: &mut R, len: u64) -> Result<()> {
+  crate::formats::check_available(reader, len).map_err(|e| BmffError::Parse(e.to_string()))
 }
 
 pub trait BmffBox: Sized {
